@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>HTTP 메서드·예외 처리 실무</title>
+<link rel="stylesheet" href="style.css"></head>
+<body>
+
+<!-- ───────────── 1쪽 ───────────── -->
+<section class="page">
+  <div class="eyebrow">보충 ② · HTTP 4장 메서드 · 5장 메서드 활용 — 부트 프로젝트(Spring Boot 3.5 · Java 17) 실제 코드</div>
+  <h1>같은 프로젝트 안의 <em>두 가지 API 설계</em></h1>
+  <p class="lead">URI는 <b>리소스</b>만, 행위는 <b>메서드</b>로 (4장 9쪽) — 언제 만들었느냐에 따라 한 프로젝트 안에서도 달라진다</p>
+
+  <table style="margin-bottom:3.5mm">
+    <tr><th style="width:9%">기능</th><th style="width:22%">강의 (5장 16쪽)</th><th style="width:36%">A · 초기 API — <code>ItemController</code></th><th>B · 나중 API — <code>BusinessTripController</code></th></tr>
+    <tr><td>목록</td><td><code>GET /members</code></td><td><code>GET /api/item/getItemList</code></td><td><code>GET /api/admin/businessTrip/list</code></td></tr>
+    <tr><td>조회</td><td><code>GET /members/{id}</code></td><td><code>GET /api/item/getItemInfo/{id}</code></td><td class="hl"><code>GET /api/admin/businessTrip/{id}</code></td></tr>
+    <tr><td>등록</td><td><code>POST /members</code> → <b>201</b></td><td><code>POST /api/item/saveItem</code> → 200</td><td class="hl"><code>POST /api/admin/businessTrip</code> → <b>201</b></td></tr>
+    <tr><td>수정</td><td><code>PATCH /members/{id}</code></td><td><code>POST /api/item/saveItem</code> (등록과 같은 URI)</td><td class="hl"><code>PATCH /api/admin/businessTrip/{id}</code></td></tr>
+    <tr><td>삭제</td><td><code>DELETE /members/{id}</code></td><td><code>DELETE /api/item/deleteItem</code> + 바디에 목록</td><td><code>DELETE /api/admin/businessTrip</code> + 바디에 목록</td></tr>
+  </table>
+
+  <div class="grid g2">
+    <div class="col">
+      <h2>A · 등록과 수정을 한 URI로 <span class="tag">URI에 동사(get·save·delete)</span></h2>
+<script type="text/plain" class="src">
+// 품목 등록/수정
+@PostMapping(value = "/saveItem")
+public ResponseEntity<ResMessage<?>> saveItem(
+        @RequestBody ItemDTO.SaveItemData saveItemData,
+        @AuthenticationPrincipal CustomUserDetails user) {
+    ResMessage<?> resMessage = itemService.saveItem(saveItemData, user);
+    return ResponseEntity.ok(resMessage);        // 등록이어도 200
+}
+</script>
+      <h2>메서드별 권한 <span class="tag">CustomSecurityConfig · 안전한 메서드(4장 41쪽)</span></h2>
+<script type="text/plain" class="src">
+// DELETE는 무조건 ADMIN만 허용
+.requestMatchers(HttpMethod.DELETE, "/api/**").hasRole("ADMIN")
+// /api/admin/** 쓰기 요청(POST·PATCH·PUT)은 ADMIN만 — GET은 제외
+.requestMatchers(HttpMethod.POST,  "/api/admin/**").hasRole("ADMIN")
+.requestMatchers(HttpMethod.PATCH, "/api/admin/**").hasRole("ADMIN")
+.requestMatchers(HttpMethod.PUT,   "/api/admin/**").hasRole("ADMIN")
+</script>
+    </div>
+
+    <div class="col">
+      <h2>B · 등록 201, 수정 PATCH <span class="tag">첨부파일 → multipart/form-data (5장 11쪽)</span></h2>
+<script type="text/plain" class="src">
+// POST /api/admin/businessTrip
+@PostMapping
+public ResponseEntity<ResMessage<Long>> create(
+        @RequestPart("createReq") @Valid BusinessTripDTO.CreateReq req,
+        @RequestPart(value = "files", required = false)
+                List<MultipartFile> files,
+        @AuthenticationPrincipal CustomUserDetails user) {
+    Long savedId = businessTripService.create(req, files, user);
+    return ResponseEntity.status(HttpStatus.CREATED)      // 201
+            .body(new ResMessage<>(201, "등록 성공", savedId));
+}
+
+// PATCH /api/admin/businessTrip/{id}
+@PatchMapping("/{id}")
+public ResponseEntity<ResMessage<Void>> update(@PathVariable Long id, ...) {
+    businessTripService.update(id, req, files, user);
+    return ResponseEntity.ok(new ResMessage<>(200, "수정 성공", null));
+}
+</script>
+      <ul class="pts">
+        <li><b>PATCH</b> = 바뀐 부분만 (PUT은 통째로 대체, 4장 26~35쪽) — 이 프로젝트 PATCH 26곳 · PUT 1곳</li>
+        <li><b>POST는 멱등이 아님</b> (4장 42쪽) — A처럼 등록·수정을 합치면 재시도 판단·응답 코드 구분이 어려움</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>HTTP 웹 기본 지식 · 스터디 보충 ②</span><span>1 / 2</span></div>
+</section>
+
+<!-- ───────────── 2쪽 ───────────── -->
+<section class="page">
+  <div class="eyebrow">보충 ② · HTTP 6장 상태코드 — 전역 예외 처리</div>
+  <h1>예외를 <em>상태 코드</em>로 바꾸는 곳</h1>
+  <p class="lead">컨트롤러마다 try-catch 대신 <b>한 곳</b>에서 — 4xx는 클라이언트 오류, 5xx는 서버 오류</p>
+
+  <div class="grid g2">
+    <div class="col">
+      <h2>예외 → 상태 코드 <span class="tag">GlobalApiExceptionHandler</span></h2>
+      <table>
+        <tr><th>예외</th><th style="width:15%">코드</th></tr>
+        <tr><td><code>@Valid</code> 검증 실패 · JSON 형식 오류 · 업무 규칙 위반(<code>IllegalArgumentException</code>)</td><td><b>400</b></td></tr>
+        <tr><td>관리자 정보 수정 시도(커스텀 예외)</td><td><b>403</b></td></tr>
+        <tr><td>엔티티 없음 · 스토리지 파일 없음</td><td><b>404</b></td></tr>
+        <tr><td>업로드 크기 초과</td><td><b>413</b></td></tr>
+        <tr><td>그 밖의 모든 예외 (최종 방패)</td><td><b>500</b></td></tr>
+      </table>
+
+      <h2>401·403은 컨트롤러 앞에서 <span class="tag">시큐리티 필터 → advice가 못 잡음</span></h2>
+<script type="text/plain" class="src" data-size="7.9pt">
+// 로그인 안 됨 (AuthenticationEntryPoint)
+if (uri.startsWith("/api/")) {
+    // 리다이렉트하면 React가 HTML을 받게 됨 → JSON 401
+    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+    response.getWriter().write("{\"msg\":\"인증이 필요합니다.\"}");
+} else {
+    // 화면 요청은 로그인 페이지로 302
+    response.sendRedirect("/member/login?redirect=" + encodedUri);
+}
+// 권한 없음 (AccessDeniedHandler) → SC_FORBIDDEN(403) + JSON
+</script>
+
+      <h2>강의와 다른 점</h2>
+      <ul class="pts">
+        <li><b>201에 <code>Location</code> 없음</b> — 강의(6장 8쪽)는 새 리소스 주소를 헤더로. 실무는 바디에 id</li>
+        <li><b>401에 <code>WWW-Authenticate</code> 없음</b> — 강의(30쪽)는 함께 보냄. 세션 로그인은 보통 생략</li>
+        <li><b>결과를 두 곳에</b> — HTTP 상태 코드 + 바디 <code>code</code>(-1) → 바디만 보면 상태 코드 의미가 약해짐</li>
+      </ul>
+    </div>
+
+    <div class="col">
+      <h2>전역 예외 처리기 <span class="tag">@RestControllerAdvice (일부)</span></h2>
+<script type="text/plain" class="src" data-size="7.9pt">
+@RestControllerAdvice(annotations = RestController.class)
+public class GlobalApiExceptionHandler {
+    // 1) Bean Validation (@Valid) 실패 → 400
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ResMessage<Object>> handleValidation(
+            MethodArgumentNotValidException ex) {
+        String msg = ex.getBindingResult().getFieldErrors().stream()
+                .map(FieldError::getDefaultMessage)
+                .collect(Collectors.joining(", "));
+        return ResponseEntity.badRequest().body(new ResMessage<>(-1, msg, null));
+    }
+
+    // 8) 최종 방패 → 500
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ResMessage<Object>> handleApiException(
+            Exception exception) {
+        log.error("[GlobalApiExceptionHandler] 예외메시지: {}",
+                exception.getMessage(), exception);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(new ResMessage<>(-1, "서버 오류가 발생했습니다.", null));
+    }
+}
+</script>
+
+      <h2>화면은 상태 코드로 분기 <span class="tag">React adminFetch</span></h2>
+<script type="text/plain" class="src" data-size="7.9pt">
+if (!res.ok) {
+  // 미인증(401) → 로그인 페이지로 (재로그인 후 원래 페이지로 복귀)
+  if (res.status === 401) {
+    window.location.href = '/member/login?redirect='
+                           + encodeURIComponent(currentPath);
+    throw new Error('Unauthorized');
+  }
+  const err = new Error(`HTTP ${res.status}`);  // 나머지는 화면에서 메시지
+  err.status = res.status;  throw err;
+}
+if (res.status === 204) return null;   // 204 No Content는 null 반환
+</script>
+    </div>
+  </div>
+  <div class="foot"><span>HTTP 웹 기본 지식 · 스터디 보충 ②</span><span>2 / 2</span></div>
+</section>
+
+<script src="highlight.js"></script>
+</body></html>

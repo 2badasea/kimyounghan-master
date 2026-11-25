@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>요청 스코프 실무 사례</title>
+<link rel="stylesheet" href="style.css"></head>
+<body>
+
+<!-- ───────────── 1쪽 ───────────── -->
+<section class="page">
+  <div class="eyebrow">보충 ① · HTTP 3장 Stateless × 스프링 핵심 원리 기본편 섹션 10 빈 스코프</div>
+  <h1>HTTP는 무상태, 요청 안의 상태는 <em>request 스코프</em></h1>
+  <p class="lead">요청 <b>사이</b>의 상태는 쿠키·세션이, 요청 <b>하나 안</b>의 상태는 request 스코프 빈이 맡는다 — 레거시 프로젝트(Spring 4.3 · 전자정부 3.9) 실제 코드</p>
+
+  <div class="grid g46">
+    <div class="col">
+      <h2>상태를 어디에 두나</h2>
+      <table>
+        <tr><th>범위</th><th>담당</th><th>강의</th></tr>
+        <tr><td>요청과 요청 사이<br>(로그인 유지)</td><td>쿠키 + 세션</td><td>HTTP 7장 48~63쪽</td></tr>
+        <tr><td class="hl">요청 하나 안<br>(요청 정보·로그인 사용자·페이징)</td><td class="hl"><b>request 스코프 빈</b></td><td class="hl">기본편 151~162쪽</td></tr>
+        <tr><td>애플리케이션 전체<br>(서비스·설정)</td><td>싱글톤 빈</td><td>기본편 섹션 6</td></tr>
+      </table>
+
+      <h2>요청 하나의 흐름</h2>
+<pre class="diagram">요청 A → 인터셉터(auth) → 컨트롤러 → 서비스 → 응답 → A용 객체 소멸
+요청 B → 인터셉터(auth) → 컨트롤러 → 서비스 → 응답 → B용 객체 소멸
+
+같은 코드, 서로 다른 AuthedAccount 인스턴스
+→ A의 값이 B에게 섞이지 않음</pre>
+
+      <div class="box">
+        <b>섹션 6과 연결</b> — 싱글톤 필드에 요청별 값을 두면 다른 사용자 값이 보인다(80~81쪽).
+        request 스코프는 <b>요청마다 객체를 따로</b> 만들어 이 문제를 피한다.
+      </div>
+
+      <div class="box gray" style="font-size:8.6pt">
+        같은 설정 15개: <code>RequestInfo</code>(요청 정보) · <code>AuthedAccount</code>(로그인 사용자) · <code>Pagination</code>(페이징) ·
+        <code>Configuration</code>(사이트 설정) · <code>Environment</code>(경로 설정) · <code>CommonLib</code>(공통 유틸) 등
+      </div>
+    </div>
+
+    <div class="col">
+      <h2>로그인 사용자 빈 <span class="tag">AuthedAccount.java (일부)</span></h2>
+<script type="text/plain" class="src">
+@Component
+@Scope(proxyMode = ScopedProxyMode.TARGET_CLASS,
+       value = WebApplicationContext.SCOPE_REQUEST)
+public class AuthedAccount extends Account {
+
+    @PostConstruct
+    public void init() throws Exception {      // 새 요청 = 빈 값으로 시작
+        this.uid = 0;
+        this.id = "";
+        this.name = "";
+    }
+
+    public void auth(SecurityUser account) throws Exception {
+        this.uid = account.getUid();            // 시큐리티 로그인 정보를 옮겨 담음
+        this.id = account.getId();
+        this.name = account.getName();
+    }
+}
+</script>
+
+      <h2>채우는 곳과 쓰는 곳</h2>
+<script type="text/plain" class="src">
+// ① 인터셉터(싱글톤) — 요청이 들어오면 채운다
+Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+SecurityUser user = (SecurityUser) authentication.getPrincipal();   // 세션의 로그인 정보
+authedAccount.auth(user);                                           // → 이번 요청용 빈
+
+// ② 컨트롤러·서비스·공통 라이브러리(싱글톤 약 120곳) — 파라미터 없이 꺼내 쓴다
+@Autowired public AuthedAccount authedAccount;
+@Autowired public RequestInfo reqInfo;     // 요청 URL·IP·경로 (request 스코프)
+</script>
+    </div>
+  </div>
+  <div class="foot"><span>HTTP 웹 기본 지식 · 스터디 보충 ①</span><span>1 / 2</span></div>
+</section>
+
+<!-- ───────────── 2쪽 ───────────── -->
+<section class="page">
+  <div class="eyebrow">보충 ① · 기본편 156~162쪽 스코프와 프록시</div>
+  <h1>왜 <em>proxyMode</em>가 필요하고, 이게 최선인가</h1>
+  <p class="lead">싱글톤은 서버가 뜰 때 <b>한 번</b> 주입받는다 — 그때는 HTTP 요청이 없어 진짜 객체를 만들 수 없다</p>
+
+  <div class="grid g2">
+    <div class="col">
+      <h2>proxyMode = TARGET_CLASS</h2>
+      <table>
+        <tr><th style="width:24%">시점</th><th>일어나는 일</th></tr>
+        <tr><td>서버 시작</td><td>인터셉터·컨트롤러·서비스(싱글톤)가 주입받음 → 요청이 없어 진짜 <code>AuthedAccount</code> 생성 불가<br>프록시가 없으면 <code>Scope 'request' is not active</code> 오류 (156쪽)</td></tr>
+        <tr><td class="hl">해결</td><td class="hl"><code>AuthedAccount</code>를 상속한 <b>가짜 프록시 1개</b>를 미리 주입 (159쪽)</td></tr>
+        <tr><td>요청 처리 중</td><td>프록시 메서드 호출 → <b>현재 스레드의 요청</b>에서 진짜 객체를 찾아 위임 (160~161쪽)</td></tr>
+        <tr><td>응답 완료</td><td>그 요청의 진짜 객체 소멸(<code>@PreDestroy</code>) · 프록시는 그대로 남음</td></tr>
+      </table>
+
+<pre class="diagram">서비스 필드 ─▶ AuthedAccount 프록시   (1개 · 값 없음 · 싱글톤처럼 동작)
+                    │  authedAccount.getName() 호출
+                    ├─ 스레드1 = 요청 A ─▶ A의 AuthedAccount
+                    └─ 스레드2 = 요청 B ─▶ B의 AuthedAccount</pre>
+
+      <div class="box">
+        <b>핵심</b> — 바뀌지 않는 것(프록시)은 주입 시점에 고정하고, 바뀌는 것(진짜 객체)은 호출 시점에 찾는다.
+        <code>ObjectProvider.getObject()</code>(157~158쪽)를 프록시가 대신 해 주는 것.
+      </div>
+    </div>
+
+    <div class="col">
+      <h2>이게 최선인가?</h2>
+      <ul class="pts">
+        <li><b>맞게 쓴 곳</b> — 로그인 사용자·페이징처럼 정말 요청마다 다른 값</li>
+        <li><b>넓게 쓴 곳</b> — 경로 설정(<code>Environment</code>)까지 request 스코프 → 매 요청마다 설정 파일을 디스크에서 다시 읽음</li>
+      </ul>
+<script type="text/plain" class="src">
+// Environment (request 스코프) — @PostConstruct 안, 요청마다 실행됨
+path_properties = new Properties();
+try (InputStream input =
+         new FileInputStream(path_property_file.getAbsolutePath())) {
+    path_properties.load(input);
+}
+</script>
+      <ul class="pts">
+        <li><b>묶인 곳</b> — 서비스가 HTTP 요청에 의존 → 스케줄러·배치·별도 스레드에서 호출하면 예외</li>
+        <li><b>주석 오해</b> — <code>Pagination</code>: "proxyMode로 인해 요청마다 새 인스턴스 생성" → 새 인스턴스는 <code>SCOPE_REQUEST</code>, proxyMode는 주입용 프록시</li>
+      </ul>
+
+      <h2>요즘 방식 <span class="tag">부트 3 기준</span></h2>
+      <table>
+        <tr><th style="width:30%">값</th><th>처리</th></tr>
+        <tr><td>로그인 사용자</td><td><code>@AuthenticationPrincipal</code> 컨트롤러 파라미터</td></tr>
+        <tr><td>페이징·검색 조건</td><td>요청 DTO·<code>Pageable</code>을 <b>메서드 파라미터</b>로</td></tr>
+        <tr><td>설정</td><td>시작 때 1번 읽는 싱글톤 (<code>@ConfigurationProperties</code>)</td></tr>
+        <tr><td>꼭 요청별인 값</td><td><code>@RequestScope</code> (위 설정의 줄임, Spring 4.3+)</td></tr>
+      </table>
+
+      <div class="quote">"이런 특별한 scope는 꼭 필요한 곳에만 최소화해서 사용하자" — 기본편 162쪽</div>
+    </div>
+  </div>
+  <div class="foot"><span>HTTP 웹 기본 지식 · 스터디 보충 ①</span><span>2 / 2</span></div>
+</section>
+
+<script src="highlight.js"></script>
+</body></html>
