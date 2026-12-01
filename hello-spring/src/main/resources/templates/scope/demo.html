@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>스코프 재현 데모</title>
+<style>
+	body { font-family: "Pretendard", sans-serif; margin: 16px; }
+	button { font-size: 15px; padding: 8px 14px; margin-right: 6px; cursor: pointer; }
+	.row { display: flex; gap: 12px; margin-top: 12px; }
+	.col { flex: 1; }
+	.col h3 { margin: 0 0 4px; }
+	iframe { width: 100%; height: 330px; border: 2px solid #ccc; border-radius: 6px; }
+	.timeline { font-size: 13px; color: #444; background: #f5f5f5; padding: 8px 12px; border-radius: 6px; line-height: 1.7; }
+</style>
+</head>
+<body>
+	<h2>같은 화면을 A·B가 거의 동시에 조회하면?</h2>
+	<div>
+		<button onclick="run('singleton')">① 싱글톤 필드 (❌)</button>
+		<button onclick="run('request')">② request 스코프 (✅)</button>
+		<button onclick="run('stateless')">③ 무상태 - 파라미터 (✅)</button>
+	</div>
+	<div class="row">
+		<div class="col"><h3>사용자 A의 브라우저</h3><iframe id="a"></iframe></div>
+		<div class="col"><h3>사용자 B의 브라우저 (0.5초 뒤 접속)</h3><iframe id="b"></iframe></div>
+	</div>
+	<p class="timeline">
+		0.0초 A 요청 → 인터셉터가 그릇에 "A" 저장 → 서비스가 2초짜리 조회 시작<br>
+		0.5초 B 요청 → 인터셉터가 그릇에 "B" 저장 <b>(싱글톤이면 A가 넣은 값을 덮어씀)</b><br>
+		2.0초 A 조회 끝 → 그릇에서 사용자를 꺼냄 → 싱글톤이면 <b>"B"</b>가 나옴
+	</p>
+	<script>
+		function run(mode) {
+			const a = document.getElementById('a');
+			const b = document.getElementById('b');
+			a.src = 'about:blank';
+			b.src = 'about:blank';
+			const t = Date.now();   // 캐시 방지
+			a.src = `/scope/${mode}/viewer?user=A&t=${t}`;
+			setTimeout(() => { b.src = `/scope/${mode}/viewer?user=B&t=${t}`; }, 500);
+		}
+	</script>
+</body>
+</html>
